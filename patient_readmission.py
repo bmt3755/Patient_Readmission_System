@@ -584,3 +584,84 @@ def disease_specific_risk_checker(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Supervisor Agent
+# ---------------------------------------------------------------------------
+
+_SUPERVISOR_TIMEOUT = 8.0  # seconds — AI calls via OpenAI typically take 2-4s each
+
+_AGENT_REGISTRY: list[tuple[str, str]] = [
+    ("medical_history",        "medical_history_result"),
+    ("current_condition",      "current_condition_result"),
+    ("medications",            "medications_result"),
+    ("social_factors",         "social_factors_result"),
+    ("appointment_compliance", "appointment_compliance_result"),
+    ("disease_specific_risk",  "disease_specific_risk_result"),
+]
+
+_AGENT_FNS = {
+    "medical_history":        medical_history_analyzer,
+    "current_condition":      current_condition_analyzer,
+    "medications":            medications_analyzer,
+    "social_factors":         social_factors_checker,
+    "appointment_compliance": appointment_compliance_checker,
+    "disease_specific_risk":  disease_specific_risk_checker,
+}
+
+
+def _run_single_agent(
+    name: str,
+    result_key: str,
+    state_snapshot: PatientState,
+) -> tuple[str, str, AgentResult]:
+    """Runs one agent on a private copy of state. Returns (name, result_key, result)."""
+    start = time.time()
+    try:
+        agent_state = copy.deepcopy(state_snapshot)
+        returned_state = _AGENT_FNS[name](agent_state)
+        result = returned_state[result_key]  # type: ignore[literal-required]
+        return name, result_key, result
+    except Exception as exc:
+        duration_ms = (time.time() - start) * 1000
+        return name, result_key, make_failed_result(error=str(exc), duration_ms=duration_ms)
+
+
+def supervisor(state: PatientState) -> PatientState:
+    """Launches all 6 agents in parallel, waits up to 4 seconds, then collects results."""
+    state_snapshot = copy.deepcopy(state)
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        future_to_meta = {
+            executor.submit(_run_single_agent, name, key, state_snapshot): (name, key)
+            for name, key in _AGENT_REGISTRY
+        }
+
+        done, pending = wait(future_to_meta.keys(), timeout=_SUPERVISOR_TIMEOUT)
+
+        # Collect results from agents that finished in time
+        for future in done:
+            name, key = future_to_meta[future]
+            try:
+                _, _, result = future.result()
+            except Exception as exc:
+                result = make_failed_result(error=str(exc))
+            state[key] = result  # type: ignore[literal-required]
+            if not result.success:
+                state["agents_failed"].append(name)
+
+        # Cancel timed-out agents and write fallback results
+        for future in pending:
+            future.cancel()
+            name, key = future_to_meta[future]
+            state[key] = make_failed_result(  # type: ignore[literal-required]
+                error=f"{name} timed out after {_SUPERVISOR_TIMEOUT}s"
+            )
+            state["agents_failed"].append(name)
+
+    # If every agent failed, escalate immediately so downstream steps don't guess
+    if len(state["agents_failed"]) == len(_AGENT_REGISTRY):
+        state["escalate"] = True
+
+    return state
+
+
