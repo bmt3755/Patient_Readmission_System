@@ -250,3 +250,77 @@ def medical_history_analyzer(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Current Condition Analyzer Agent
+# ---------------------------------------------------------------------------
+
+def _current_condition_rules_score(patient: PatientInput) -> float:
+    score = 1.0
+    v = patient.vitals
+
+    if v.oxygen_saturation < 90:
+        score += 3.0
+    elif v.oxygen_saturation < 95:
+        score += 2.0
+
+    if v.blood_pressure_systolic > 180 or v.blood_pressure_systolic < 80:
+        score += 2.0
+    elif v.blood_pressure_systolic > 160 or v.blood_pressure_systolic < 90:
+        score += 1.0
+
+    if v.heart_rate > 120 or v.heart_rate < 45:
+        score += 2.0
+    elif v.heart_rate > 100 or v.heart_rate < 55:
+        score += 1.0
+
+    if v.temperature_f > 102 or v.temperature_f < 96:
+        score += 1.0
+
+    if patient.age >= 80:
+        score += 2.0
+    elif patient.age >= 65:
+        score += 1.0
+
+    return max(1.0, min(10.0, score))
+
+
+def _current_condition_ai_reason(patient: PatientInput, rules_score: float, label: str) -> str | None:
+    v = patient.vitals
+    prompt = (
+        f"A patient aged {patient.age} with primary diagnosis: {patient.primary_diagnosis}. "
+        f"Current vitals — heart rate: {v.heart_rate}, blood pressure: {v.blood_pressure_systolic}/{v.blood_pressure_diastolic}, "
+        f"temperature: {v.temperature_f}°F, oxygen saturation: {v.oxygen_saturation}%. "
+        f"A rules-based system scored their current condition readmission risk at {rules_score:.1f}/10 ({label}). "
+        "Write one or two plain English sentences explaining this risk level to a hospital care team. "
+        "Be specific about which vitals drove the score. Do not use medical jargon."
+    )
+    return _call_ai(prompt)
+
+
+def current_condition_analyzer(state: PatientState) -> PatientState:
+    start = time.time()
+    patient = state["patient"]
+    try:
+        rules_score = _current_condition_rules_score(patient)
+        label = _score_to_label(rules_score)
+        ai_text = _current_condition_ai_reason(patient, rules_score, label)
+        if ai_text:
+            reason = ai_text
+        else:
+            v = patient.vitals
+            reason = (
+                f"Rules-based score {rules_score:.1f}/10 based on vitals: "
+                f"O2 sat {v.oxygen_saturation}%, BP {v.blood_pressure_systolic}/{v.blood_pressure_diastolic}, "
+                f"HR {v.heart_rate}, temp {v.temperature_f}°F, age {patient.age}."
+            )
+        result = AgentResult(
+            score=rules_score, label=label, reason=reason,
+            success=True, error=None, duration_ms=(time.time() - start) * 1000,
+        )
+    except Exception as exc:
+        result = make_failed_result(error=str(exc), duration_ms=(time.time() - start) * 1000)
+        state["agents_failed"].append("current_condition")
+    state["current_condition_result"] = result
+    return state
+
+
