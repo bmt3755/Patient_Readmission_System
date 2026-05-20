@@ -324,3 +324,67 @@ def current_condition_analyzer(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Medications Analyzer Agent
+# ---------------------------------------------------------------------------
+
+def _medications_rules_score(patient: PatientInput) -> float:
+    score = 1.0
+    med_count = len(patient.medications)
+
+    if med_count > 10:
+        score += 4.0
+    elif med_count > 5:
+        score += 2.0
+    elif med_count > 0:
+        score += 1.0
+
+    score += min(len(patient.comorbidities) * 0.5, 2.0)
+
+    if patient.age >= 80:
+        score += 2.0
+    elif patient.age >= 65:
+        score += 1.0
+
+    return max(1.0, min(10.0, score))
+
+
+def _medications_ai_reason(patient: PatientInput, rules_score: float, label: str) -> str | None:
+    meds = ", ".join(patient.medications) if patient.medications else "none on record"
+    diseases = ", ".join(patient.comorbidities) if patient.comorbidities else "none"
+    prompt = (
+        f"A patient aged {patient.age} is taking {len(patient.medications)} medication(s): {meds}. "
+        f"Their chronic conditions are: {diseases}. "
+        f"A rules-based system scored their medication-related readmission risk at {rules_score:.1f}/10 ({label}). "
+        "Write one or two plain English sentences explaining this risk level to a hospital care team. "
+        "Focus on polypharmacy risk and how the number of medications relates to readmission. Do not use medical jargon."
+    )
+    return _call_ai(prompt)
+
+
+def medications_analyzer(state: PatientState) -> PatientState:
+    start = time.time()
+    patient = state["patient"]
+    try:
+        rules_score = _medications_rules_score(patient)
+        label = _score_to_label(rules_score)
+        ai_text = _medications_ai_reason(patient, rules_score, label)
+        if ai_text:
+            reason = ai_text
+        else:
+            reason = (
+                f"Rules-based score {rules_score:.1f}/10 based on "
+                f"{len(patient.medications)} medication(s), "
+                f"{len(patient.comorbidities)} chronic condition(s), age {patient.age}."
+            )
+        result = AgentResult(
+            score=rules_score, label=label, reason=reason,
+            success=True, error=None, duration_ms=(time.time() - start) * 1000,
+        )
+    except Exception as exc:
+        result = make_failed_result(error=str(exc), duration_ms=(time.time() - start) * 1000)
+        state["agents_failed"].append("medications")
+    state["medications_result"] = result
+    return state
+
+
