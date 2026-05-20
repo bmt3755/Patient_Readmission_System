@@ -173,3 +173,115 @@ PATIENTS: list[tuple[str, str, PatientInput]] = [
     ),
 ]
 
+# ---------------------------------------------------------------------------
+# Pipeline runner
+# ---------------------------------------------------------------------------
+
+def run_pipeline(patient: PatientInput) -> tuple[PatientState, float]:
+    """Runs the full pipeline and returns (final_state, elapsed_seconds)."""
+    start = time.time()
+    state = create_initial_state(patient)
+    state = supervisor(state)
+    state = risk_score_calculator(state)
+    state = explanation_generator(state)
+    state = escalation_router(state)
+    elapsed = time.time() - start
+    return state, elapsed
+
+# ---------------------------------------------------------------------------
+# Validators
+# ---------------------------------------------------------------------------
+
+def validate(state: PatientState, elapsed: float) -> list[str]:
+    """Returns a list of warning strings. Empty list means all checks passed."""
+    warnings = []
+
+    score = state.get("risk_score")
+    label = state.get("risk_label")
+    explanation = state.get("explanation")
+    escalate = state.get("escalate")
+
+    if score is None:
+        warnings.append("risk_score is None")
+    elif not (1.0 <= score <= 10.0):
+        warnings.append(f"risk_score {score:.2f} is outside 1–10")
+
+    if label not in {"LOW", "MEDIUM", "HIGH"}:
+        warnings.append(f"risk_label '{label}' is not LOW/MEDIUM/HIGH")
+
+    if score is not None and label:
+        expected = "HIGH" if score >= 7.0 else ("MEDIUM" if score >= 4.0 else "LOW")
+        if label != expected:
+            warnings.append(f"label '{label}' does not match score {score:.2f} (expected {expected})")
+
+    if not explanation or not explanation.strip():
+        warnings.append("explanation is empty")
+
+    if escalate is None:
+        warnings.append("escalate flag is None")
+
+    if elapsed > 15.0:
+        warnings.append(f"total time {elapsed:.2f}s exceeds 15-second limit")
+
+    return warnings
+
+# ---------------------------------------------------------------------------
+# Printer
+# ---------------------------------------------------------------------------
+
+def print_result(
+    scenario: str,
+    description: str,
+    state: PatientState,
+    elapsed: float,
+    warnings: list[str],
+) -> None:
+    score = state.get("risk_score")
+    label = state.get("risk_label")
+    escalate = state.get("escalate")
+    agents_failed = state.get("agents_failed", [])
+    explanation = state.get("explanation", "")
+
+    status = "PASS" if not warnings else "WARN"
+
+    print("=" * 70)
+    print(f"  {scenario}  |  {status}")
+    print(f"  {description}")
+    print("-" * 70)
+    print(f"  Score      : {score:.1f}/10" if score is not None else "  Score      : N/A")
+    print(f"  Label      : {label}")
+    print(f"  Escalate   : {escalate}")
+    print(f"  Time       : {elapsed:.2f}s")
+    print(f"  Agents OK  : {6 - len(agents_failed)}/6")
+    if agents_failed:
+        print(f"  Failed     : {', '.join(agents_failed)}")
+    print(f"\n  Explanation:\n  {explanation[:400]}{'...' if len(explanation or '') > 400 else ''}")
+    if warnings:
+        print(f"\n  WARNINGS:")
+        for w in warnings:
+            print(f"    - {w}")
+    print()
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    print("\nPatient Readmission Risk — End-to-End Integration Tests")
+    print(f"Running {len(PATIENTS)} test patients against real OpenAI API\n")
+
+    total_pass = 0
+    total_warn = 0
+
+    for scenario, description, patient in PATIENTS:
+        state, elapsed = run_pipeline(patient)
+        warnings = validate(state, elapsed)
+        print_result(scenario, description, state, elapsed, warnings)
+        if warnings:
+            total_warn += 1
+        else:
+            total_pass += 1
+
+    print("=" * 70)
+    print(f"  Results: {total_pass} passed, {total_warn} with warnings  (out of {len(PATIENTS)})")
+    print("=" * 70)
