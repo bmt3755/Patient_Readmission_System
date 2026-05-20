@@ -388,3 +388,65 @@ def medications_analyzer(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Social Factors Checker Agent
+# ---------------------------------------------------------------------------
+
+def _social_factors_rules_score(patient: PatientInput) -> float:
+    score = 1.0
+    sf = patient.social_factors
+
+    if sf.lives_alone:
+        score += 2.0
+    if not sf.has_family_support:
+        score += 2.0
+    if not sf.has_insurance:
+        score += 3.0
+
+    if patient.age >= 65 and sf.lives_alone:
+        score += 1.0
+
+    return max(1.0, min(10.0, score))
+
+
+def _social_factors_ai_reason(patient: PatientInput, rules_score: float, label: str) -> str | None:
+    sf = patient.social_factors
+    living = "lives alone" if sf.lives_alone else "does not live alone"
+    support = "has family support" if sf.has_family_support else "has no family support"
+    insurance = f"has insurance ({sf.insurance_type})" if sf.has_insurance else "has no insurance"
+    prompt = (
+        f"A patient aged {patient.age} — {living}, {support}, {insurance}. "
+        f"A rules-based system scored their social readmission risk at {rules_score:.1f}/10 ({label}). "
+        "Write one or two plain English sentences explaining this risk level to a hospital care team. "
+        "Focus on how their home situation and support network affect their chance of being readmitted. Do not use medical jargon."
+    )
+    return _call_ai(prompt)
+
+
+def social_factors_checker(state: PatientState) -> PatientState:
+    start = time.time()
+    patient = state["patient"]
+    try:
+        rules_score = _social_factors_rules_score(patient)
+        label = _score_to_label(rules_score)
+        ai_text = _social_factors_ai_reason(patient, rules_score, label)
+        if ai_text:
+            reason = ai_text
+        else:
+            sf = patient.social_factors
+            reason = (
+                f"Rules-based score {rules_score:.1f}/10 — "
+                f"lives alone: {sf.lives_alone}, family support: {sf.has_family_support}, "
+                f"insurance: {sf.has_insurance}."
+            )
+        result = AgentResult(
+            score=rules_score, label=label, reason=reason,
+            success=True, error=None, duration_ms=(time.time() - start) * 1000,
+        )
+    except Exception as exc:
+        result = make_failed_result(error=str(exc), duration_ms=(time.time() - start) * 1000)
+        state["agents_failed"].append("social_factors")
+    state["social_factors_result"] = result
+    return state
+
+
