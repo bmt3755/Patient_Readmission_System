@@ -832,3 +832,114 @@ def explanation_generator(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Escalation Router (final sequential step)
+# ---------------------------------------------------------------------------
+
+def _escalation_rules(label: str | None, score: float | None) -> bool:
+    """Pure rules — returns True if patient should be escalated to care coordinator."""
+    if label == "HIGH":
+        return True
+    if label is None:
+        # Derive from score if label is missing
+        if score is None:
+            return True  # no data at all — escalate as safe default
+        return score >= 7.0
+    return False
+
+
+def _top_high_agents(state: PatientState) -> list[str]:
+    """Returns display names of agents that flagged HIGH risk."""
+    high = []
+    for agent_name, result_key in _RESULT_KEY_FOR.items():
+        result: AgentResult | None = state[result_key]  # type: ignore[literal-required]
+        if result and result.success and result.label == "HIGH":
+            high.append(_AGENT_DISPLAY_NAMES[agent_name])
+    return high
+
+
+def _build_fallback_notification(state: PatientState, escalate: bool) -> str:
+    """Readable fallback used when AI call fails or is skipped."""
+    score = state.get("risk_score") or 5.0
+    label = state.get("risk_label") or "MEDIUM"
+    patient = state["patient"]
+
+    if state.get("escalate") is True and not state.get("risk_score"):
+        return (
+            f"URGENT — Manual Review Required\n"
+            f"Patient: {patient.patient_id}, Age {patient.age}\n"
+            f"All risk analyzers failed. Risk level cannot be determined automatically. "
+            f"Clinical review is required before discharge."
+        )
+
+    high_agents = _top_high_agents(state)
+    header = "ESCALATION ALERT" if escalate else f"Discharge Summary — {label} Risk"
+
+    lines = [
+        header,
+        f"Patient: {patient.patient_id}, Age {patient.age}, Diagnosis: {patient.primary_diagnosis}",
+        f"Risk Score: {score:.1f}/10 ({label})",
+    ]
+    if high_agents:
+        lines.append(f"Elevated risk areas: {', '.join(high_agents)}")
+    if state["agents_failed"]:
+        failed_display = ", ".join(
+            _AGENT_DISPLAY_NAMES.get(n, n) for n in state["agents_failed"]
+        )
+        lines.append(f"Note: analyzers that did not complete — {failed_display}")
+    if escalate:
+        lines.append("Action required: care coordinator follow-up before discharge.")
+    elif label == "MEDIUM":
+        lines.append("Recommendation: confirm follow-up appointment is scheduled.")
+    else:
+        lines.append("No immediate follow-up action required.")
+
+    if state.get("explanation"):
+        lines += ["", "Risk summary:", state["explanation"]]
+
+    return "\n".join(lines)
+
+
+def _ai_notification(state: PatientState) -> str | None:
+    """Asks gpt-4o-mini to write a tailored care coordinator notification."""
+    score = state.get("risk_score") or 5.0
+    label = state.get("risk_label") or "HIGH"
+    patient = state["patient"]
+    high_agents = _top_high_agents(state)
+    explanation = state.get("explanation") or "No explanation available."
+
+    high_str = ", ".join(high_agents) if high_agents else "none specifically flagged"
+
+    prompt = (
+        "You are a clinical decision support system. "
+        "Write a concise, professional escalation notification for a hospital care coordinator. "
+        "Use plain language — no jargon. Include: patient summary, risk level, top concerns, "
+        "and 1–2 specific recommended actions before discharge. Keep it under 150 words.\n\n"
+        f"Patient ID: {patient.patient_id}, Age: {patient.age}, "
+        f"Primary diagnosis: {patient.primary_diagnosis}\n"
+        f"Final risk score: {score:.1f}/10 ({label})\n"
+        f"Highest-risk areas: {high_str}\n"
+        f"Risk explanation: {explanation}"
+    )
+    return _call_ai(prompt)
+
+
+def escalation_router(state: PatientState) -> PatientState:
+    """Decides escalation via rules, then uses AI to write the care coordinator notification."""
+    # All-agents-failed path — escalation already set by supervisor
+    if state.get("escalate") is True and state.get("risk_score") is None:
+        state["explanation"] = _build_fallback_notification(state, escalate=True)
+        return state
+
+    score = state.get("risk_score")
+    label = state.get("risk_label")
+    escalate = _escalation_rules(label, score)
+    state["escalate"] = escalate
+
+    if escalate:
+        notification = _ai_notification(state)
+        state["explanation"] = notification if notification else _build_fallback_notification(state, escalate=True)
+    else:
+        state["explanation"] = _build_fallback_notification(state, escalate=False)
+
+    return state
