@@ -102,3 +102,51 @@ def make_failed_result(error: str, duration_ms: float = 0.0) -> AgentResult:
     )
 
 
+# ---------------------------------------------------------------------------
+# Patient State (flows through the entire system)
+# ---------------------------------------------------------------------------
+
+class PatientState(TypedDict):
+    # Input
+    patient: PatientInput
+
+    # Parallel agent results (None until each agent writes its result)
+    medical_history_result: AgentResult | None
+    current_condition_result: AgentResult | None
+    medications_result: AgentResult | None
+    social_factors_result: AgentResult | None
+    appointment_compliance_result: AgentResult | None
+    disease_specific_risk_result: AgentResult | None
+
+    # Sequential stage outputs
+    risk_score: float | None
+    risk_label: str | None
+    explanation: str | None
+    escalate: bool | None
+
+    # Session metadata
+    run_id: str
+    started_at: float
+    agents_failed: list[str]
+
+
+def create_initial_state(patient: PatientInput) -> PatientState:
+    """Creates a fresh PatientState with all result slots empty."""
+    return PatientState(
+        patient=patient,
+        medical_history_result=None,
+        current_condition_result=None,
+        medications_result=None,
+        social_factors_result=None,
+        appointment_compliance_result=None,
+        disease_specific_risk_result=None,
+        risk_score=None,
+        risk_label=None,
+        explanation=None,
+        escalate=None,
+        run_id=str(uuid.uuid4()),
+        started_at=time.time(),
+        agents_failed=[],
+    )
+
+
