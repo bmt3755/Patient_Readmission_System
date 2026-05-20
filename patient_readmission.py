@@ -665,3 +665,65 @@ def supervisor(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Risk Score Calculator (sequential — runs after supervisor)
+# ---------------------------------------------------------------------------
+
+_WEIGHTS: dict[str, float] = {
+    "medical_history":        0.30,
+    "disease_specific_risk":  0.30,
+    "current_condition":      0.20,
+    "medications":            0.10,
+    "social_factors":         0.05,
+    "appointment_compliance": 0.05,
+}
+
+assert abs(sum(_WEIGHTS.values()) - 1.0) < 1e-9, "Weights must sum to 1.0"
+
+_RESULT_KEY_FOR: dict[str, str] = {
+    "medical_history":        "medical_history_result",
+    "disease_specific_risk":  "disease_specific_risk_result",
+    "current_condition":      "current_condition_result",
+    "medications":            "medications_result",
+    "social_factors":         "social_factors_result",
+    "appointment_compliance": "appointment_compliance_result",
+}
+
+
+def _weighted_score(state: PatientState) -> float:
+    total = 0.0
+    for agent_name, weight in _WEIGHTS.items():
+        result: AgentResult | None = state[_RESULT_KEY_FOR[agent_name]]  # type: ignore[literal-required]
+        if result is None:
+            # Slot never filled — treat as failed, use neutral fallback score
+            state["agents_failed"].append(agent_name)
+            score = 5.0
+        else:
+            score = result.score
+        total += score * weight
+    return max(1.0, min(10.0, total))
+
+
+def _label_from_score(score: float) -> str:
+    if score >= 7.0:
+        return "HIGH"
+    if score >= 4.0:
+        return "MEDIUM"
+    return "LOW"
+
+
+def risk_score_calculator(state: PatientState) -> PatientState:
+    """Computes the final weighted risk score from all 6 agent results."""
+    # All-agents-failed path: supervisor already set escalate=True;
+    # write a neutral placeholder so downstream steps always have a value.
+    if state.get("escalate") is True:
+        state["risk_score"] = 5.0
+        state["risk_label"] = "MEDIUM"
+        return state
+
+    score = _weighted_score(state)
+    state["risk_score"] = score
+    state["risk_label"] = _label_from_score(score)
+    return state
+
+
