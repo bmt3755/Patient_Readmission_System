@@ -450,3 +450,67 @@ def social_factors_checker(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Appointment Compliance Checker Agent
+# ---------------------------------------------------------------------------
+
+def _appointment_compliance_rules_score(patient: PatientInput) -> float:
+    ah = patient.appointment_history
+    if ah.total_scheduled == 0:
+        return 3.0  # no history — mild uncertainty, not high risk
+
+    missed_rate = 1.0 - ah.compliance_rate
+    if missed_rate >= 0.75:
+        score = 9.0
+    elif missed_rate >= 0.5:
+        score = 7.0
+    elif missed_rate >= 0.25:
+        score = 5.0
+    elif missed_rate > 0:
+        score = 3.0
+    else:
+        score = 1.0
+
+    return max(1.0, min(10.0, score))
+
+
+def _appointment_compliance_ai_reason(patient: PatientInput, rules_score: float, label: str) -> str | None:
+    ah = patient.appointment_history
+    rate = f"{ah.compliance_rate:.0%}"
+    prompt = (
+        f"A patient kept {ah.total_scheduled - ah.total_missed} of {ah.total_scheduled} scheduled appointments "
+        f"(compliance rate: {rate}). "
+        f"A rules-based system scored their appointment compliance readmission risk at {rules_score:.1f}/10 ({label}). "
+        "Write one or two plain English sentences explaining this risk level to a hospital care team. "
+        "Focus on how missing appointments relates to the chance of being readmitted. Do not use medical jargon."
+    )
+    return _call_ai(prompt)
+
+
+def appointment_compliance_checker(state: PatientState) -> PatientState:
+    start = time.time()
+    patient = state["patient"]
+    try:
+        rules_score = _appointment_compliance_rules_score(patient)
+        label = _score_to_label(rules_score)
+        ai_text = _appointment_compliance_ai_reason(patient, rules_score, label)
+        if ai_text:
+            reason = ai_text
+        else:
+            ah = patient.appointment_history
+            reason = (
+                f"Rules-based score {rules_score:.1f}/10 — "
+                f"missed {ah.total_missed} of {ah.total_scheduled} appointments "
+                f"(compliance rate: {ah.compliance_rate:.0%})."
+            )
+        result = AgentResult(
+            score=rules_score, label=label, reason=reason,
+            success=True, error=None, duration_ms=(time.time() - start) * 1000,
+        )
+    except Exception as exc:
+        result = make_failed_result(error=str(exc), duration_ms=(time.time() - start) * 1000)
+        state["agents_failed"].append("appointment_compliance")
+    state["appointment_compliance_result"] = result
+    return state
+
+
