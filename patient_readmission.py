@@ -514,3 +514,73 @@ def appointment_compliance_checker(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Disease-Specific Risk Checker Agent
+# ---------------------------------------------------------------------------
+
+_HIGH_RISK_DIAGNOSES = {
+    "heart failure", "chf", "copd", "diabetes", "pneumonia", "sepsis",
+    "ckd", "chronic kidney disease", "cirrhosis", "stroke", "ami",
+    "acute myocardial infarction", "heart attack",
+}
+
+
+def _disease_specific_rules_score(patient: PatientInput) -> float:
+    score = 1.0
+
+    all_conditions = [patient.primary_diagnosis.lower()] + [c.lower() for c in patient.comorbidities]
+    high_risk_matches = sum(
+        1 for condition in all_conditions
+        if any(hr in condition for hr in _HIGH_RISK_DIAGNOSES)
+    )
+    score += min(high_risk_matches * 2.0, 5.0)
+
+    score += min(len(patient.comorbidities) * 0.5, 2.0)
+
+    if patient.age >= 80:
+        score += 2.0
+    elif patient.age >= 65:
+        score += 1.0
+
+    return max(1.0, min(10.0, score))
+
+
+def _disease_specific_ai_reason(patient: PatientInput, rules_score: float, label: str) -> str | None:
+    diseases = ", ".join(patient.comorbidities) if patient.comorbidities else "none"
+    prompt = (
+        f"A patient aged {patient.age} with primary diagnosis: {patient.primary_diagnosis}. "
+        f"Additional chronic conditions: {diseases}. "
+        f"A rules-based system scored their disease-specific readmission risk at {rules_score:.1f}/10 ({label}). "
+        "Write one or two plain English sentences explaining this risk level to a hospital care team. "
+        "Focus on which specific diseases are known to cause high readmission rates. Do not use medical jargon."
+    )
+    return _call_ai(prompt)
+
+
+def disease_specific_risk_checker(state: PatientState) -> PatientState:
+    start = time.time()
+    patient = state["patient"]
+    try:
+        rules_score = _disease_specific_rules_score(patient)
+        label = _score_to_label(rules_score)
+        ai_text = _disease_specific_ai_reason(patient, rules_score, label)
+        if ai_text:
+            reason = ai_text
+        else:
+            diseases = ", ".join(patient.comorbidities) if patient.comorbidities else "none"
+            reason = (
+                f"Rules-based score {rules_score:.1f}/10 — "
+                f"primary diagnosis: {patient.primary_diagnosis}, "
+                f"comorbidities: {diseases}, age {patient.age}."
+            )
+        result = AgentResult(
+            score=rules_score, label=label, reason=reason,
+            success=True, error=None, duration_ms=(time.time() - start) * 1000,
+        )
+    except Exception as exc:
+        result = make_failed_result(error=str(exc), duration_ms=(time.time() - start) * 1000)
+        state["agents_failed"].append("disease_specific_risk")
+    state["disease_specific_risk_result"] = result
+    return state
+
+
