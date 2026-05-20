@@ -63,3 +63,42 @@ class PatientInput:
             raise ValueError(f"age must be a positive integer, got {self.age}")
 
 
+# ---------------------------------------------------------------------------
+# Agent Result
+# ---------------------------------------------------------------------------
+
+VALID_LABELS = {"LOW", "MEDIUM", "HIGH"}
+
+
+@dataclass
+class AgentResult:
+    score: float
+    label: str
+    reason: str
+    success: bool
+    error: str | None
+    duration_ms: float
+
+    def __post_init__(self):
+        if not (1.0 <= self.score <= 10.0):
+            raise ValueError(f"score must be between 1.0 and 10.0, got {self.score}")
+        if self.label not in VALID_LABELS:
+            raise ValueError(f"label must be one of {VALID_LABELS}, got '{self.label}'")
+        if not self.success and not self.error:
+            raise ValueError("error message is required when success=False")
+        if self.duration_ms < 0:
+            raise ValueError(f"duration_ms cannot be negative, got {self.duration_ms}")
+
+
+def make_failed_result(error: str, duration_ms: float = 0.0) -> AgentResult:
+    """Returns a safe failure marker so a failed agent never leaves an empty slot."""
+    return AgentResult(
+        score=5.0,
+        label="MEDIUM",
+        reason="Agent failed — defaulting to neutral score.",
+        success=False,
+        error=error,
+        duration_ms=duration_ms,
+    )
+
+
