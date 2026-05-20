@@ -150,3 +150,103 @@ def create_initial_state(patient: PatientInput) -> PatientState:
     )
 
 
+# ---------------------------------------------------------------------------
+# Medical History Analyzer Agent
+# ---------------------------------------------------------------------------
+
+def _score_to_label(score: float) -> str:
+    if score <= 3.0:
+        return "LOW"
+    if score <= 6.0:
+        return "MEDIUM"
+    return "HIGH"
+
+
+def _rules_score(patient: PatientInput) -> float:
+    """Fixed point rules — fast, auditable, no AI needed."""
+    score = 1.0
+    score += min(len(patient.comorbidities), 4)  # cap at +4 so one factor can't dominate
+
+    missed_rate = 1.0 - patient.appointment_history.compliance_rate
+    if missed_rate > 0.5:
+        score += 2.0
+    elif missed_rate > 0.25:
+        score += 1.0
+
+    if patient.age >= 80:
+        score += 2.0
+    elif patient.age >= 65:
+        score += 1.0
+
+    return max(1.0, min(10.0, score))
+
+
+def _call_ai(prompt: str) -> str | None:
+    """Shared helper — calls gpt-4o-mini and returns the text, or None on failure."""
+    try:
+        client = openai.OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+        message = client.chat.completions.create(
+            model="gpt-4o-mini",
+            max_tokens=80,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        content = message.choices[0].message.content
+        return content.strip() if content else None
+    except Exception:
+        return None
+
+
+def _medical_history_ai_reason(patient: PatientInput, rules_score: float, label: str) -> str | None:
+    diseases = ", ".join(patient.comorbidities) if patient.comorbidities else "none on record"
+    missed = patient.appointment_history.total_missed
+    scheduled = patient.appointment_history.total_scheduled
+    prompt = (
+        f"A patient aged {patient.age} with these chronic conditions: {diseases}. "
+        f"They missed {missed} of {scheduled} past appointments. "
+        f"A rules-based system scored their medical history readmission risk at "
+        f"{rules_score:.1f}/10 ({label}). "
+        "Write one or two plain English sentences explaining this risk level to a hospital care team. "
+        "Be specific about which factors drove the score. Do not use medical jargon."
+    )
+    return _call_ai(prompt)
+
+
+def medical_history_analyzer(state: PatientState) -> PatientState:
+    """Analyzes medical history risk. Runs as one of 6 parallel agents."""
+    start = time.time()
+    patient = state["patient"]
+
+    try:
+        rules_score = _rules_score(patient)
+        label = _score_to_label(rules_score)
+
+        ai_text = _medical_history_ai_reason(patient, rules_score, label)
+        if ai_text:
+            reason = ai_text
+        else:
+            diseases = ", ".join(patient.comorbidities) if patient.comorbidities else "none"
+            reason = (
+                f"Rules-based score {rules_score:.1f}/10 based on "
+                f"{len(patient.comorbidities)} chronic condition(s) ({diseases}), "
+                f"age {patient.age}, and appointment compliance rate "
+                f"{patient.appointment_history.compliance_rate:.0%}."
+            )
+
+        result = AgentResult(
+            score=rules_score,
+            label=label,
+            reason=reason,
+            success=True,
+            error=None,
+            duration_ms=(time.time() - start) * 1000,
+        )
+
+    except Exception as exc:
+        duration_ms = (time.time() - start) * 1000
+        result = make_failed_result(error=str(exc), duration_ms=duration_ms)
+        state["agents_failed"].append("medical_history")
+
+    state["medical_history_result"] = result
+    return state
+
+
