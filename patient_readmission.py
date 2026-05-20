@@ -727,3 +727,108 @@ def risk_score_calculator(state: PatientState) -> PatientState:
     return state
 
 
+# ---------------------------------------------------------------------------
+# Explanation Generator (sequential — runs after risk_score_calculator)
+# ---------------------------------------------------------------------------
+
+_AGENT_DISPLAY_NAMES = {
+    "medical_history":        "Medical History",
+    "current_condition":      "Current Condition",
+    "medications":            "Medications",
+    "social_factors":         "Social Factors",
+    "appointment_compliance": "Appointment Compliance",
+    "disease_specific_risk":  "Disease-Specific Risk",
+}
+
+
+def _build_structured_summary(state: PatientState) -> str:
+    """Builds a clean structured summary of agent findings for the AI prompt."""
+    lines: list[str] = [
+        f"Final risk score: {state['risk_score']:.1f}/10 ({state['risk_label']})",
+        "",
+        "Agent findings:",
+    ]
+    for agent_name, result_key in _RESULT_KEY_FOR.items():
+        result: AgentResult | None = state[result_key]  # type: ignore[literal-required]
+        display = _AGENT_DISPLAY_NAMES[agent_name]
+        if result is None or not result.success:
+            lines.append(f"  - {display}: FAILED (no data available)")
+        else:
+            lines.append(f"  - {display} [{result.label}, score {result.score:.1f}]: {result.reason}")
+
+    if state["agents_failed"]:
+        failed_display = ", ".join(
+            _AGENT_DISPLAY_NAMES.get(n, n) for n in state["agents_failed"]
+        )
+        lines.append(f"\nFailed analyzers: {failed_display}")
+
+    return "\n".join(lines)
+
+
+def _build_fallback_explanation(state: PatientState) -> str:
+    """Readable plain-text fallback used when the AI call fails."""
+    if state.get("escalate") is True:
+        return (
+            "All risk analyzers failed to complete. "
+            "Manual clinical review is required before discharge decisions are made."
+        )
+
+    score = state.get("risk_score") or 5.0
+    label = state.get("risk_label") or "MEDIUM"
+
+    high_agents = []
+    for agent_name, result_key in _RESULT_KEY_FOR.items():
+        result: AgentResult | None = state[result_key]  # type: ignore[literal-required]
+        if result and result.success and result.label == "HIGH":
+            high_agents.append(_AGENT_DISPLAY_NAMES[agent_name])
+
+    parts = [f"Overall readmission risk: {label} (score {score:.1f}/10)."]
+    if high_agents:
+        parts.append(f"Elevated risk flagged in: {', '.join(high_agents)}.")
+    if state["agents_failed"]:
+        failed_display = ", ".join(
+            _AGENT_DISPLAY_NAMES.get(n, n) for n in state["agents_failed"]
+        )
+        parts.append(f"Note: the following analyzers did not complete — {failed_display}.")
+    if label == "HIGH":
+        parts.append(
+            "Recommend: care coordinator follow-up within 48 hours, "
+            "medication reconciliation, and confirmed post-discharge appointment."
+        )
+    return " ".join(parts)
+
+
+def _ai_explanation(summary: str, label: str) -> str | None:
+    """Asks gpt-4o-mini to turn the structured summary into a doctor-friendly narrative."""
+    intervention_note = (
+        " Include 1–2 specific recommended interventions tailored to the flagged risk factors."
+        if label == "HIGH" else ""
+    )
+    prompt = (
+        "You are a clinical decision support system. "
+        "Based on the following risk analysis summary, write a clear 3–5 sentence explanation "
+        "for a hospital care team explaining why this patient has this readmission risk level. "
+        "Use plain, professional language — no medical jargon. "
+        "Highlight the most important risk factors."
+        f"{intervention_note}\n\n"
+        f"{summary}"
+    )
+    return _call_ai(prompt)
+
+
+def explanation_generator(state: PatientState) -> PatientState:
+    """Generates a plain English explanation of the patient's risk level."""
+    fallback = _build_fallback_explanation(state)
+
+    if state.get("escalate") is True:
+        state["explanation"] = fallback
+        return state
+
+    summary = _build_structured_summary(state)
+    label = state.get("risk_label") or "MEDIUM"
+
+    ai_text = _ai_explanation(summary, label)
+    state["explanation"] = ai_text if ai_text else fallback
+    return state
+
+
