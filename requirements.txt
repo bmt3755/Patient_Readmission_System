@@ -1,0 +1,7 @@
+# Direct dependencies, pinned to the versions used during development
+# (Python 3.12). langchain-core and other transitive packages are installed
+# automatically by langgraph.
+
+openai==2.37.0
+langgraph==1.2.0
+python-dotenv==1.2.1
