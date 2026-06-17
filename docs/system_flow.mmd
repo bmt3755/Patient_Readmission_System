@@ -1,0 +1,20 @@
+flowchart TD
+    START([START]) --> SUP[supervisor<br/>dispatch 6 agents in parallel<br/>ThreadPoolExecutor · 8s budget]
+
+    SUP --> A1[medical_history_analyzer]
+    SUP --> A2[current_condition_analyzer]
+    SUP --> A3[medications_analyzer]
+    SUP --> A4[social_factors_checker]
+    SUP --> A5[appointment_compliance_checker]
+    SUP --> A6[disease_specific_risk_checker]
+
+    A1 --> RSC[risk_score_calculator<br/>weighted average → score + label]
+    A2 --> RSC
+    A3 --> RSC
+    A4 --> RSC
+    A5 --> RSC
+    A6 --> RSC
+
+    RSC --> EXP[explanation_generator<br/>structured summary → narrative]
+    EXP --> ESC[escalation_router<br/>rules decide → AI writes notification]
+    ESC --> END([END])

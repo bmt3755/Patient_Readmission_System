@@ -1,0 +1,39 @@
+flowchart TD
+    IN[PatientInput<br/>vitals · meds · comorbidities · social · appts] --> INIT[create_initial_state<br/>run_id, started_at, empty result slots]
+    INIT --> SUP{{supervisor}}
+
+    SUP -->|deepcopy state per agent| P1[medical_history]
+    SUP --> P2[current_condition]
+    SUP --> P3[medications]
+    SUP --> P4[social_factors]
+    SUP --> P5[appointment_compliance]
+    SUP --> P6[disease_specific_risk]
+
+    subgraph AGENT["each agent"]
+        direction TB
+        R[deterministic rules → score 1-10] --> L[score → LABEL]
+        L --> AI{LLM reason?}
+        AI -->|ok| OK[AI plain-English reason]
+        AI -->|fail/timeout| FB[deterministic reason fallback]
+    end
+
+    P1 --> COLLECT[collect AgentResults<br/>timed-out → neutral fallback + agents_failed]
+    P2 --> COLLECT
+    P3 --> COLLECT
+    P4 --> COLLECT
+    P5 --> COLLECT
+    P6 --> COLLECT
+
+    COLLECT --> ALLFAIL{all 6 failed?}
+    ALLFAIL -->|yes| ESCF[escalate = True<br/>→ manual review path]
+    ALLFAIL -->|no| CALC[risk_score_calculator<br/>weighted avg → score + label]
+
+    CALC --> EXPL[explanation_generator<br/>summary → LLM narrative / fallback]
+    EXPL --> ROUTE[escalation_router<br/>rules: HIGH or score≥7 → escalate]
+    ROUTE -->|escalate| NOTIF[LLM care-coordinator notification / fallback]
+    ROUTE -->|no| SUMM[discharge summary text]
+    ESCF --> MANUAL[URGENT manual-review notification]
+
+    NOTIF --> OUT[final state:<br/>risk_score · risk_label · explanation · escalate]
+    SUMM --> OUT
+    MANUAL --> OUT
